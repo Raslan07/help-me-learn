@@ -2,9 +2,11 @@
 
 import argparse
 from contextlib import contextmanager
+from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -12,6 +14,8 @@ import tempfile
 STATUSES = {"unassessed", "needs-practice", "demonstrated-with-help", "demonstrated-independently"}
 PHASES = {"intake", "learning", "assessment", "review", "paused", "complete"}
 ASSISTANCE_RANK = {"none": 0, "hint": 1, "solution": 2}
+FADING_STEPS = ("worked", "faded", "independent")
+BLOOM_LEVELS = ("understand", "apply", "analyze", "evaluate", "create")
 
 
 def require(condition, message):
@@ -22,6 +26,12 @@ def require(condition, message):
 def string(value, where, nonempty=False):
     require(isinstance(value, str), f"{where} must be a string")
     require(not nonempty or bool(value.strip()), f"{where} must not be empty")
+
+
+def iso_date(value, where):
+    string(value, where, True)
+    require(bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)), f"{where} must be YYYY-MM-DD")
+    return date.fromisoformat(value)
 
 
 def fields(obj, names, where):
@@ -121,6 +131,9 @@ def validate(state):
             string(outcome["description"], "outcome.description", True)
             require(isinstance(outcome["status"], str) and outcome["status"] in STATUSES, "invalid outcome status")
             require(isinstance(outcome["evidence_attempt_ids"], list), "evidence_attempt_ids must be a list")
+            if "bloom_level" in outcome:
+                require(isinstance(outcome["bloom_level"], str) and outcome["bloom_level"] in BLOOM_LEVELS,
+                        "invalid outcome.bloom_level")
             all_outcomes[oid] = (cid, outcome)
 
     prerequisite_order(all_outcomes)
@@ -146,9 +159,16 @@ def validate(state):
         require(attempt["assistance"] in ("none", "hint", "solution"), "invalid assistance")
         require(attempt["kind"] in ("practice", "chapter-check", "retry", "delayed-retrieval", "repair"), "invalid attempt kind")
         if attempt["kind"] == "delayed-retrieval":
-            from datetime import date
             string(attempt.get("date"), "delayed-retrieval.date", True)
             date.fromisoformat(attempt["date"])
+        if "confidence" in attempt:
+            require(type(attempt["confidence"]) is int and 1 <= attempt["confidence"] <= 5,
+                    "attempt.confidence must be an integer 1..5")
+        if "fading_step" in attempt:
+            require(isinstance(attempt["fading_step"], str) and attempt["fading_step"] in FADING_STEPS,
+                    "invalid attempt.fading_step")
+        if "next_review_date" in attempt:
+            iso_date(attempt["next_review_date"], "attempt.next_review_date")
 
     for oid, (_, outcome) in all_outcomes.items():
         evidence = outcome["evidence_attempt_ids"]
@@ -252,6 +272,54 @@ def repair(state, chapter_id, generate=False):
     return {"chapter_id": chapter_id, "chapter_title": chapters[chapter_id]["title"], "gaps": gaps}
 
 
+def due(state, target_date=None):
+    """Report due or overdue outcomes from each outcome's latest attempt without mutating state."""
+    validate(state)
+    if target_date is None:
+        target_dt = datetime.now(timezone.utc).date()
+    else:
+        target_dt = iso_date(target_date, "date")
+
+    questions = {question["id"]: question for question in state["questions"]}
+    latest_attempt = {}
+    for attempt in state["attempts"]:
+        for oid in questions[attempt["question_id"]]["outcome_ids"]:
+            latest_attempt[oid] = attempt
+
+    due_outcomes = []
+    for chapter in state["chapters"]:
+        for outcome in chapter["outcomes"]:
+            latest = latest_attempt.get(outcome["id"])
+            if not latest or "next_review_date" not in latest:
+                continue
+            review_str = latest["next_review_date"]
+            review_dt = iso_date(review_str, "attempt.next_review_date")
+            if review_dt <= target_dt:
+                item = {
+                    "outcome_id": outcome["id"],
+                    "chapter_id": chapter["id"],
+                    "chapter_title": chapter["title"],
+                    "description": outcome["description"],
+                    "status": outcome["status"],
+                    "attempt_id": latest["id"],
+                    "next_review_date": review_str,
+                    "overdue_days": (target_dt - review_dt).days,
+                }
+                if "bloom_level" in outcome:
+                    item["bloom_level"] = outcome["bloom_level"]
+                due_outcomes.append(item)
+
+    due_outcomes.sort(key=lambda item: (item["next_review_date"], item["chapter_id"], item["outcome_id"]))
+    return {
+        "target_date": target_dt.isoformat(),
+        "due_outcomes": due_outcomes,
+        "recommended_session_cap_note": (
+            "Cap spaced-retrieval review items at <= 30% of the current session budget "
+            "so review does not crowd out new study."
+        ),
+    }
+
+
 def reject_constant(value):
     raise ValueError(f"non-JSON numeric constant: {value}")
 
@@ -339,7 +407,7 @@ def main():
     sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "show", "validate", "update", "readiness", "repair"):
+    for command in ("init", "show", "validate", "update", "readiness", "repair", "due"):
         child = sub.add_parser(command)
         child.add_argument("path", type=Path)
         if command == "init":
@@ -351,6 +419,8 @@ def main():
             child.add_argument("--chapter", required=True)
         if command == "repair":
             child.add_argument("--generate", action="store_true", help="include generic question drafts; does not save them")
+        if command == "due":
+            child.add_argument("--date", default=None, help="ISO date YYYY-MM-DD (defaults to today UTC)")
     args = parser.parse_args()
     try:
         if args.command == "init":
@@ -365,9 +435,11 @@ def main():
             result = readiness(read_state(args.path), args.chapter)
         elif args.command == "repair":
             result = repair(read_state(args.path), args.chapter, args.generate)
+        elif args.command == "due":
+            result = due(read_state(args.path), args.date)
         else:
             result = read_state(args.path)
-        print(json.dumps(result if args.command in ("show", "readiness", "repair") else {"ok": True, "revision": result["revision"]},
+        print(json.dumps(result if args.command in ("show", "readiness", "repair", "due") else {"ok": True, "revision": result["revision"]},
                          ensure_ascii=False, indent=2))
     except (OSError, ValueError, TypeError) as exc:
         print(f"State error: {exc}", file=sys.stderr)
