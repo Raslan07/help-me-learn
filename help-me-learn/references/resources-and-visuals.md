@@ -35,6 +35,16 @@ For unreadable files or unavailable URLs, say what is missing and request only t
 | Cause and effect under changing input | Standalone local HTML visualizer, when supported; ask for a prediction and expose one meaningful control first. |
 | Structure or hierarchy | Labeled map or tree, also described in text. |
 
+### Concept and process maps
+
+For relational, system, or process maps, prefer asking the learner to construct or complete a partial map before revealing the full reference map when helpful (record assistance if a reference is revealed before an assessment attempt). Enforce this 5-point concept-map quality check:
+
+1. **Bounding focus question:** Anchor the map to one clear question so scope stays tight.
+2. **Node budget (`<= 25`):** Start with `3–5` core nodes and keep total nodes at or below `25`.
+3. **Directional causal-verb arrows:** Label arrows with specific directional verbs or mechanisms (such as *triggers*, *filters*, *blocks*, *requires*); avoid vague labels like `"relates to"`.
+4. **Explicit failure and cross-branch edges:** Include failure, feedback, or cross-branch links where relevant.
+5. **Spatial contiguity and connected nodes:** Place labels inline near the elements they explain rather than in separate legends, and connect or remove every node so zero dangling, unexplained nodes remain.
+
 Inspect supplied visuals before interpreting them. Check labels, scales, units, legend, uncertainty, and caption. Do not infer values from illegible pixels. Distinguish observation from interpretation, and do not treat correlation as causation.
 
 For generated examples, clearly label synthetic data and assumptions. For HTML, prefer no external dependencies, keyboard-operable controls, readable contrast, no essential motion, and an equivalent static example. Do not require rendering for the lesson to continue. ASCII is a fallback when Mermaid cannot render. Avoid decorative visuals that add cognitive work without teaching a relationship.

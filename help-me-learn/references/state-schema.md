@@ -13,6 +13,7 @@ python "<skill>/scripts/session_state.py" validate "<learner>/state.json"
 python "<skill>/scripts/session_state.py" update "<learner>/state.json" --from "<learner>/candidate.json"
 python "<skill>/scripts/session_state.py" readiness "<learner>/state.json" --chapter ch2
 python "<skill>/scripts/session_state.py" repair "<learner>/state.json" --chapter ch2 --generate
+python "<skill>/scripts/session_state.py" due "<learner>/state.json" --date 2026-09-06
 ```
 
 For an update, read current state, copy it to a separate candidate file, edit that copy, and keep its current `revision`. The helper validates the entire replacement and increments the revision after a successful save. Omitted fields are not merged. Never edit the destination first and then call update: that defeats protection of the prior version.
@@ -37,15 +38,21 @@ The [starter JSON](../assets/session-state.json) is valid before a topic is sele
 | `preferences` | Object of string values, such as `{"question_presentation": "one-at-a-time"}`. Store learner-stated preferences, not diagnoses. |
 | `next_action` | One concrete action useful after interruption. |
 
-Outcome records require `id`, `description`, `status`, and `evidence_attempt_ids`. Optionally include `prerequisite_outcome_ids` to model concept dependencies. Omit it or use `[]` when none are declared; existing version 1 files remain valid. IDs must be globally unique for outcomes and unique within other record collections; unit IDs need only be unique within a chapter. Question outcomes must belong to their chapter. Evidence must reference an attempt that actually targets that outcome.
+Outcome records require `id`, `description`, `status`, and `evidence_attempt_ids`. Optionally include `prerequisite_outcome_ids` to model concept dependencies and `bloom_level` (`"understand"`, `"apply"`, `"analyze"`, `"evaluate"`, or `"create"`) to record cognitive target level. Omit optional fields (or use `[]` for `prerequisite_outcome_ids`) when not needed; existing version 1 files remain valid. IDs must be globally unique for outcomes and unique within other record collections; unit IDs need only be unique within a chapter. Question outcomes must belong to their chapter. Evidence must reference an attempt that actually targets that outcome.
 
 Outcome statuses: `unassessed`, `needs-practice`, `demonstrated-with-help`, `demonstrated-independently`. All assessed statuses need evidence; independent status requires at least one unassisted attempt. The helper checks structure and links, not answer correctness. The agent must judge whether evidence supports the label.
 
-Assistance: `none`, `hint`, `solution`. Attempt kinds: `practice`, `chapter-check`, `retry`, `delayed-retrieval`, and the additive `repair` kind. Older helpers do not understand `repair`; use the updated helper for files containing it. Delayed retrieval also requires `date` as an ISO date, for example `2026-09-06`. Other attempts may include a date too. Store hints and criteria as optional additional fields when needed. Additional JSON fields are preserved but not validated beyond core schema requirements.
+Assistance: `none`, `hint`, `solution`. Attempt kinds: `practice`, `chapter-check`, `retry`, `delayed-retrieval`, and the additive `repair` kind. Older helpers do not understand `repair`; use the updated helper for files containing it. Delayed retrieval also requires `date` as an ISO date, for example `2026-09-06`. Other attempts may include a date too. Optional validated attempt fields: `confidence` (integer `1..5` for pre-attempt confidence ratings), `fading_step` (`"worked"`, `"faded"`, or `"independent"`), and `next_review_date` (ISO date `YYYY-MM-DD` for spaced-retrieval scheduling). Store hints and criteria as optional additional fields when needed. Additional JSON fields are preserved but not validated beyond core schema requirements.
 
 Save a submitted answer immediately with empty feedback if review is pending. Because attempts are immutable through the helper, append a reviewed record with a new ID, the same answer and assistance, and optional `supersedes_attempt_id` referencing the pending record. Point outcome evidence to the reviewed record. Use the same approach to correct mistaken feedback; preserve the history and do not count superseded records as separate successes.
 
-While awaiting an answer, keep assistance already given in `position.assistance` and the hint texts in `position.hints`. Copy that assistance into the submitted attempt, then reset these position fields when moving to a new question. This prevents a pause from turning a hinted answer into apparently independent evidence.
+While awaiting an answer, keep assistance already given in `position.assistance` and the hint texts in `position.hints`. The helper enforces these position invariants:
+
+- When `position.question_id` is `null`, `position.assistance` must be `"none"` and `position.hints` must be empty.
+- During `update`, any new non-`delayed-retrieval` attempt targeting the pending `position.question_id` must carry at least the pending `position.assistance` level (`none < hint < solution`).
+- Changing `position.question_id` to a different non-null question requires resetting `position.assistance` to `"none"` and clearing `position.hints` whenever the prior question had pending assistance or hints.
+
+This prevents a pause or question transition from turning a hinted answer into apparently independent evidence or leaking prior hints onto a new question.
 
 Questions with attempts cannot be changed through updates. If the key or prompt was flawed, create a corrected question with a new ID and record the correction. Make fresh retry questions distinct from the original.
 
@@ -118,6 +125,32 @@ Generated question IDs avoid existing question IDs. They are drafts and reserve 
 ```
 
 Accept or adapt the draft, append the question, collect an answer, and append an attempt with `kind: repair` and actual assistance. Link the new evidence to the original outcome after evaluation. Repair is a practice purpose, not an assistance level or automatic status change; preserve previous attempts and independent evidence. Do not create a separate repair chapter targeting outcomes it does not own.
+
+## Spaced retrieval due queue
+
+`due <state.json> [--date YYYY-MM-DD]` is read-only: it validates the state without creating locks or mutating the file, defaulting `--date` to today's UTC date. For each outcome, it checks the latest attempt targeting that outcome (in `attempts` order) and returns outcomes whose latest attempt specifies `next_review_date <= target_date`, sorted earliest `next_review_date` first.
+
+```json
+{
+  "target_date": "2026-09-10",
+  "due_outcomes": [
+    {
+      "outcome_id": "oc1",
+      "chapter_id": "ch1",
+      "chapter_title": "Foundations",
+      "description": "Identify numerator and denominator",
+      "status": "demonstrated-independently",
+      "attempt_id": "a1",
+      "next_review_date": "2026-09-08",
+      "overdue_days": 2,
+      "bloom_level": "apply"
+    }
+  ],
+  "recommended_session_cap_note": "Cap spaced-retrieval review items at <= 30% of the current session budget so review does not crowd out new study."
+}
+```
+
+`bloom_level` is included on an entry when present on the outcome. Follow `recommended_session_cap_note` by capping spaced-retrieval review items at `<= 30%` of the session's units/questions so review supports rather than crowds out new learning.
 
 ## Resource extraction schema
 
@@ -213,7 +246,7 @@ This example shows only the added fields; each real output also contains the Pha
 | `.file_page`, `.printed_page` | PDF page blocks only. `printed_page` holds the PDF metadata label; verify against the visible printed label if needed. PDF pages are not mislabeled as paragraphs. |
 | `.table_structure` | DOCX table blocks: basic cell rows, matching legacy `rows`. Advanced merged-cell layout is not reconstructed. |
 | `.code_language` | Fenced Markdown code: first info-string token or empty string. This is a source label, not verified language detection. |
-| `.warnings` | Blocks with limitations, including low-text PDF pages, unclosed code fences, or DOCX table caveats. |
+| `.warnings` | Blocks with limitations, including low-text PDF pages, unclosed code fences, DOCX table caveats, or suspicious directive patterns (`untrusted_directive_pattern`). Top-level `warnings` also flags `untrusted_directive_pattern` when any block/record matches; extracted text stays verbatim. |
 | `metadata` | Format version, actual block count, UTC extraction date, runtime Python version, and source SHA-256. |
 
 For a question citing b2, store source ID, `metadata.source_sha256`, `metadata.format_version`, block ID, and its locator. These optional question fields remain agent-checked metadata. Reload that exact saved extraction and inspect b2 before presenting it as evidence. If the source hash changed, remap citations instead of silently reusing the positional ID.

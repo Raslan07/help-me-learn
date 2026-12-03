@@ -14,12 +14,12 @@ Read [integration resilience](integration-resilience.md) before writes. Where th
 
 ## Draw for a learning outcome
 
-1. Identify the relationship to explain: sequence, comparison, hierarchy, or cause and effect. Use the inspected source or label the drawing as a conceptual example.
-2. Start with one small, readable scene, normally 3–5 major ideas. This is a flexible design default. Use short labels, clear arrow direction, generous space, and color with a consistent meaning. Avoid decorative movement; prefer a stable viewport when animation distracts the learner.
-3. Follow the connected server's current element schema. Maintain unique element IDs and retain returned scene/checkpoint IDs for supported edits. Inspect the rendered result when the host allows it; check clipping, text contrast, arrow labels, and source accuracy. If inspection is unavailable, disclose that visual QA is incomplete.
-4. Explain the diagram in a few sentences, then ask one prediction or reconstruction question. During assessment, do not draw the solution before the learner attempts the problem unless they request help. Record a solution-revealing diagram as assistance.
+1. Identify the relationship to explain: sequence, comparison, hierarchy, or cause and effect, anchored to one bounding focus question. Use the inspected source or label the drawing as a conceptual example.
+2. Start with one small, readable scene of 3–5 core nodes (cap at `<= 25` nodes). Use short inline labels (avoid separate legends for spatial contiguity), directional arrows with specific causal verbs (avoid `"relates to"`), explicit failure or cross-branch edges for systems or processes, generous space, and consistent color meaning. Avoid decorative movement; prefer a stable viewport when animation distracts the learner.
+3. Follow the connected server's current element schema. Maintain unique element IDs and retain returned scene/checkpoint IDs for supported edits. Inspect the rendered result when the host allows it; check clipping, text contrast, inline arrow labels, zero dangling unexplained nodes, and source accuracy. If inspection is unavailable, disclose that visual QA is incomplete.
+4. For relational, system, or process maps, prefer having the learner construct or complete a partial map before revealing the reference scene when helpful. Explain a revealed diagram in a few sentences, then ask one prediction or reconstruction question. During assessment, draw the solution only after the learner attempts the problem or requests help, and record a solution-revealing diagram as assistance.
 
-For numeric charts and simulations, follow [resources and visuals](resources-and-visuals.md). A drawing is not automatically a functioning simulation; do not claim controls or calculations exist unless implemented and tested.
+For the 5-point concept-map quality check, numeric charts, and simulations, follow [resources and visuals](resources-and-visuals.md#concept-and-process-maps). A drawing is not automatically a functioning simulation; do not claim controls or calculations exist unless implemented and tested.
 
 ## Updates and persistence
 
