@@ -11,6 +11,7 @@ import tempfile
 
 STATUSES = {"unassessed", "needs-practice", "demonstrated-with-help", "demonstrated-independently"}
 PHASES = {"intake", "learning", "assessment", "review", "paused", "complete"}
+ASSISTANCE_RANK = {"none": 0, "hint": 1, "solution": 2}
 
 
 def require(condition, message):
@@ -174,6 +175,10 @@ def validate(state):
         require(isinstance(position["hints"], list), "position.hints must be a list")
         for hint in position["hints"]:
             string(hint, "position hint")
+    if qid is None:
+        require(position.get("assistance", "none") == "none",
+                "position.assistance must reset to 'none' when question_id is null")
+        require(not position.get("hints"), "position.hints must be empty when question_id is null")
     return state
 
 
@@ -312,6 +317,18 @@ def save_state(path, candidate, initialize=False):
             new_questions = {q["id"]: q for q in candidate["questions"]}
             require(all(new_questions.get(qid) == old_questions[qid] for qid in assessed_questions),
                     "questions with attempts cannot change; create a fresh question id")
+            cur_pos, new_pos = current["position"], candidate["position"]
+            pending_qid = cur_pos.get("question_id")
+            pending_assist = cur_pos.get("assistance", "none")
+            if pending_qid and pending_assist != "none":
+                for aid, attempt in new.items():
+                    if aid not in old and attempt["question_id"] == pending_qid and attempt["kind"] != "delayed-retrieval":
+                        require(ASSISTANCE_RANK[attempt["assistance"]] >= ASSISTANCE_RANK[pending_assist],
+                                f"new attempt on {pending_qid} must preserve pending position.assistance ('{pending_assist}')")
+            if pending_qid is not None and new_pos.get("question_id") not in (None, pending_qid):
+                if pending_assist != "none" or cur_pos.get("hints"):
+                    require(new_pos.get("assistance", "none") == "none" and not new_pos.get("hints"),
+                            "reset position.assistance and position.hints when changing question_id")
             candidate = dict(candidate, revision=current["revision"] + 1)
         atomic_write(path, candidate)
     return candidate
