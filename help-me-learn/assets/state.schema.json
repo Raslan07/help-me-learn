@@ -1,0 +1,407 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Raslan07/help-me-learn/assets/state.schema.json",
+  "title": "help-me-learn Learner State Schema v1",
+  "description": "Structural JSON Schema for learner state files. Behavioral invariants (revision checks, attempt/question immutability, position assistance floor, prerequisite cycles, and independent-evidence rules) are enforced by scripts/session_state.py.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "revision",
+    "topic",
+    "goal",
+    "language",
+    "position",
+    "sources",
+    "chapters",
+    "questions",
+    "attempts",
+    "preferences",
+    "next_action"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "min_helper_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "course_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "validation": {
+      "type": "string",
+      "enum": ["validated", "unvalidated"]
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "topic": {
+      "type": "string"
+    },
+    "goal": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "next_action": {
+      "type": "string"
+    },
+    "preferences": {
+      "type": "object",
+      "properties": {
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "confidence_prompts": {
+          "type": "string",
+          "enum": ["on", "off"]
+        },
+        "question_presentation": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "position": {
+      "type": "object",
+      "required": ["chapter_id", "unit_id", "phase", "question_id"],
+      "additionalProperties": true,
+      "properties": {
+        "chapter_id": {
+          "type": ["string", "null"]
+        },
+        "unit_id": {
+          "type": ["string", "null"]
+        },
+        "question_id": {
+          "type": ["string", "null"]
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["intake", "learning", "assessment", "review", "paused", "complete"]
+        },
+        "assistance": {
+          "type": "string",
+          "enum": ["none", "hint", "solution"]
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "question_id": {
+            "type": "null"
+          }
+        },
+        "required": ["question_id"]
+      },
+      "then": {
+        "properties": {
+          "assistance": {
+            "const": "none"
+          },
+          "hints": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "chapters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/chapter"
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/question"
+      }
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/attempt"
+      }
+    }
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": ["id", "title", "location", "status", "locators", "limitations"],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["listed", "partial", "read", "unavailable"]
+        },
+        "locators": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "limitations": {
+          "type": "string"
+        }
+      }
+    },
+    "unit": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "required": ["id", "description", "status", "evidence_attempt_ids"],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "unassessed",
+            "needs-practice",
+            "demonstrated-with-help",
+            "demonstrated-independently"
+          ]
+        },
+        "evidence_attempt_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prerequisite_outcome_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "bloom_level": {
+          "type": "string",
+          "enum": ["understand", "apply", "analyze", "evaluate", "create"]
+        }
+      }
+    },
+    "chapter": {
+      "type": "object",
+      "required": ["id", "title", "source_ids", "units", "outcomes"],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "outcomes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/outcome"
+          }
+        }
+      }
+    },
+    "criteria": {
+      "type": "object",
+      "required": ["core_insight", "accepted", "partial_boundary", "misconceptions"],
+      "additionalProperties": true,
+      "properties": {
+        "core_insight": {
+          "type": "string",
+          "minLength": 1
+        },
+        "accepted": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "partial_boundary": {
+          "type": "string"
+        },
+        "misconceptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "question": {
+      "type": "object",
+      "required": ["id", "chapter_id", "outcome_ids", "prompt"],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "chapter_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outcome_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "criteria": {
+          "$ref": "#/$defs/criteria"
+        },
+        "criteria_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "answer": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "required": ["id", "question_id", "answer", "assistance", "feedback", "kind"],
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "answer": {
+          "type": "string"
+        },
+        "assistance": {
+          "type": "string",
+          "enum": ["none", "hint", "solution"]
+        },
+        "feedback": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["practice", "chapter-check", "retry", "delayed-retrieval", "repair"]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "confidence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "fading_step": {
+          "type": "string",
+          "enum": ["worked", "faded", "independent"]
+        },
+        "next_review_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "result": {
+          "type": "string",
+          "enum": ["pass", "fail"]
+        },
+        "criteria_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "supersedes_attempt_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "delayed-retrieval"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["date"]
+      }
+    }
+  }
+}

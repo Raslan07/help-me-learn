@@ -390,6 +390,7 @@ def extract(path, source_id):
     has_directives = flag_untrusted_directives(blocks, records)
     for index, block in enumerate(blocks, 1):
         block["block_id"] = f"b{index}"
+        block["block_sha256"] = hashlib.sha256(block["content"].encode("utf-8")).hexdigest()
     top_warnings = [] if records else ["No text records extracted; inspect source before proceeding."]
     top_warnings.extend(limit_warnings)
     top_warnings.extend(cap_warnings)
@@ -418,15 +419,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
     parser.add_argument("--source-id", required=True)
+    parser.add_argument("--out", type=Path, default=None, help="write full extraction JSON to file and print compact summary")
     args = parser.parse_args()
     try:
         result = extract(args.path, args.source_id)
         payload = json.dumps(result, ensure_ascii=False, indent=2)
-        if len(payload) > MAX_STDOUT_CHARS:
-            raise ValueError(
-                f"extracted JSON ({len(payload)} chars) exceeds {MAX_STDOUT_CHARS} char stdout cap"
-            )
-        print(payload)
+        if args.out is not None:
+            out_path = args.out.resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload + "\n", encoding="utf-8")
+            summary = {
+                "status": result["status"],
+                "source_id": result["source_id"],
+                "total_blocks": result["metadata"]["total_blocks"],
+                "warnings": result["warnings"],
+                "output_path": str(out_path),
+            }
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            if len(payload) > MAX_STDOUT_CHARS:
+                raise ValueError(
+                    f"extracted JSON ({len(payload)} chars) exceeds {MAX_STDOUT_CHARS} char stdout cap; re-run with --out <json-path>"
+                )
+            print(payload)
     except Exception as exc:
         # Optional parsers have different exception hierarchies; CLI errors must stay readable.
         print(f"Extraction error: {exc}", file=sys.stderr)

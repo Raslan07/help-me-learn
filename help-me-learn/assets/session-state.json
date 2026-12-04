@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "min_helper_version": "1.2.0",
   "revision": 0,
   "topic": "",
   "goal": "",
