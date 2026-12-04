@@ -15,11 +15,15 @@ last_updated: "{{date_of_confirmed_save}}"
 
 Goal: {{what_the_learner_wants_to_do}}
 
+## Resume block
+
+- Pending question + recorded hints: {{pending_question_and_hints_or_none}}
+- Prerequisite gaps: {{prerequisite_gaps_or_none}}
+- Ready for a refresher: {{refresher_items_or_none}}
+
 ## Current position
 
-{{chapter_unit_phase_and_pending_question}}
-
-Assistance already given: {{hints_or_solution_or_none}}
+{{chapter_unit_and_phase}}
 
 ## Roadmap
 

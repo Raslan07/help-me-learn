@@ -1,16 +1,20 @@
 # Optional Obsidian MCP integration
 
-Use Obsidian as the learner's organized study record when requested. Read and write through the actual connected server's documented tools. The [Local REST API with MCP community plugin](https://github.com/coddingtonbear/obsidian-local-rest-api) is one option supporting note access, search, and targeted updates. This is a community integration, not a required or bundled dependency. Documentation checked 2026-09-06.
+Use Obsidian as the learner's study record when requested, reading and writing through the connected server's documented tools. Choose persistence mode once per course using [persistence choices](persistence.md).
 
-## Establish the destination
+## Establish and scope the destination
 
-Use the learner's specified vault and course folder. If more than one vault is possible or no destination is known, ask for the destination before dependent writes and continue teaching in chat. Do not ask again after the learner has authorized that destination. Confirm access with a bounded list or read, rather than searching the entire vault unnecessarily.
+Use the learner's confirmed vault and course folder (`Learning/<course>/`). If more than one vault is possible or no destination is known, ask before dependent writes while continuing to teach in chat. Confirm access with a bounded list or read rather than scanning the entire vault.
 
-Discover supported read, create, patch, search, attachment, and UI operations. Do not assume a Markdown-only server accepts JSON or binary files. Keep API keys in the host's connection settings, never in notes, prompts, or skill assets. No MCP setup or Obsidian plugin installation is implied by loading this skill.
+Enforce strict vault scoping on every path:
+
+- Write only under the confirmed `Learning/<course>/` folder; never touch notes outside it.
+- Reject `..` traversal segments and absolute paths when constructing vault note or attachment paths.
+- Discover supported read, create, patch, search, attachment, and UI operations; keep API keys in host settings, never in notes or prompts.
 
 ## Minimal course structure
 
-Adapt to an existing organization. For a new course, this is a suggested layout, not a required upfront scaffold:
+Adapt to an existing course layout. For a new course, create only files needed now:
 
 ```text
 Learning/<course>/
@@ -20,82 +24,24 @@ Learning/<course>/
   Diagrams/<actual-exported-file>
 ```
 
-Create only files needed now. `Start.md` holds the goal, compact roadmap, current position, next action, and links to existing chapters/reviews. A chapter holds outcomes, source locators, examples, and the learner's notes. Reviews hold submitted answers, specific feedback, assistance, and fresh retries. Keep unrevealed answer keys out of learner-facing notes; folded callouts are not hidden storage.
+- `Start.md` uses [the course-home template](../assets/obsidian-course.md) and stores `course_id`, goal, compact roadmap, position, next action, and verified links. In Mode A (JSON authoritative), keep only the Mode A metadata block (`canonical_source: json`, `course_id`, `state_location`, `state_revision`, `last_synced`) and derive progress from `state.json`. In Mode B (`Start.md` authoritative), maintain the Mode B metadata (`canonical_source: notes`, `course_id`, `note_revision`, `last_updated`) and the explicit resume block.
+- Chapter notes use [chapter](../assets/chapter.md) for outcomes, source locators, examples, and learner notes.
+- Review notes use [answer review](../assets/answer-review.md) for submitted answers, feedback, assistance, and fresh retries. Keep unrevealed answer keys out of learner-facing notes (folded callouts are not hidden storage).
+- Trim unused template scaffolding before saving and preserve existing user properties, tags, and headings.
 
-Use [the course-home template](../assets/obsidian-course.md) for `Start.md`, [chapter](../assets/chapter.md) for lessons, and [answer review](../assets/answer-review.md) for feedback. Fill fields and remove unused sections before saving. Preserve existing user properties, tags, and headings.
+Use vault-relative wikilinks to verified targets with the course path (for example, `[[Learning/Fractions/Chapters/01 - Equal pieces|Equal pieces]]`), embed existing images with `![[Learning/Fractions/Diagrams/equal-pieces.png]]` alongside a text explanation, and use standard Markdown links for external sources. Link only files verified to exist.
 
-The course-home template starts in notes-only mode. For an existing or selected JSON course, replace its `canonical_source`, `note_revision`, and `last_updated` fields with the mode A metadata below before saving. The template must not override an established course mode.
+## Safe updates and sequential writes
 
-Use vault-relative wikilinks to verified targets, preferably including the course path to avoid duplicate-name ambiguity. For example, `[[Learning/Fractions/Chapters/01 - Equal pieces|Equal pieces]]`. Embed an existing image with `![[Learning/Fractions/Diagrams/equal-pieces.png]]`; also include a text explanation. Use standard Markdown links for external sources. Do not create a link to a planned file and report it as saved.
+Follow [integration resilience](integration-resilience.md) before any vault write:
 
-## Safe, repeatable updates
+1. Read the target note immediately before updating. Prefer heading/block patches that preserve unrelated content; if only full replacement exists, merge into freshly read content using version checks when supported. If concurrent edits cannot be checked, write a separate update note instead of risking learner edits.
+2. Locate existing notes via stable `course_id`, chapter IDs, and review IDs before creating a new file.
+3. Follow the sequential write order and **no automatic Obsidian write retries** policy in [integration resilience](integration-resilience.md) (in Mode A: save `state.json` via [state commands](state-commands.md) first, then primary review note, then `Start.md` summary; stop dependent writes on any failure or unknown result).
+4. Verify content via read-back (and reading view when available; otherwise disclose that rendering was not checked) and report exact persistence state (`confirmed saved`, `confirmed failed`, `unknown`, or `not attempted`).
 
-Read the target note immediately before updating. Prefer supported heading/block patches, preserving unrelated content. If only full replacement exists, merge into freshly read content and use version checks where available. If concurrent edits cannot be checked, create a separate update note rather than risk replacing the learner's work.
+## Excalidraw handoff and fallback
 
-Use stable course/chapter IDs and review IDs to find existing output before creating another copy. After a timeout, read/search that target before retrying. Read back the result to verify the intended section, source links, and next action. Inspect Obsidian reading view when available; otherwise report that content was checked but rendering was not.
+Connecting both Obsidian and Excalidraw MCP servers does not synchronize scenes automatically. Export via a supported image/attachment write inside `Learning/<course>/Diagrams/` with a text explanation, or link a real returned URL (otherwise mark the diagram session-only).
 
-## Canonical source: Choose one
-
-Choose the authoritative progress record before the first persistent save. Use the learner's stated preference; otherwise choose A when an authorized JSON location is available, B when only note storage is available. With neither, provide a copyable resume note and do not claim persistence. Storage selection must not delay the first lesson.
-
-### Mode A: JSON state is authoritative
-
-Choose this for validated, versioned progress with file access. Save `state.json` in the authorized workspace or vault. `Start.md` and progress summaries are derived views; learner annotations and source notes remain their own content.
-
-Save state with [the helper](state-schema.md), then save the primary review note and update the course summary. On resume, read JSON first and refresh stale derived sections. A failed note update does not undo a confirmed state save. A failed state write leaves the prior revision intact when using the helper; keep the new work in a copyable draft. Do not describe a note failure as harmless if that note contains learner content not stored elsewhere.
-
-Example `Start.md` metadata (relative paths resolve from this note's folder):
-
-```yaml
----
-canonical_source: json
-state_location: "state.json"
-state_revision: 5
-last_synced: "2026-09-06"
----
-```
-
-`state_revision` is the JSON revision actually reflected in this note. Update `last_synced` only after the note is confirmed saved. An absolute state location is acceptable when the JSON is outside the vault; do not confuse it with a vault-relative note path.
-
-### Mode B: Start.md is authoritative
-
-Choose this for note-only access or a learner who prefers manual note management. Do not maintain an independently evolving JSON state file for the same course. `Start.md` holds the complete resume record; linked review notes hold answer evidence.
-
-Maintain current chapter/unit/question, prior hint text, demonstrated outcomes with dates, open gaps, and one next action. Increment the note revision when progress changes. Read before writing and preserve manual edits. This mode does not provide the state helper's validation, atomic replacement, or rollback guarantees. If saving fails, the new progress is unconfirmed; retain a draft rather than assuming all previous progress was lost.
-
-```yaml
----
-canonical_source: notes
-note_revision: 3
-last_updated: "2026-09-06"
----
-```
-
-### Existing metadata and switching modes
-
-Existing `progress_mode: structured-state` maps to `canonical_source: json`; `notes-only` maps to `notes`. Interpret `progress_record` and `progress_revision` accordingly. Preserve the current choice on resume. When updating metadata, migrate consistently; if legacy and new fields disagree, resolve the conflict first.
-
-Do not switch silently mid-course. If a switch is necessary, export and verify the current record, preserve an archived copy without overwriting an existing archive, and create a new course record in the new mode linked to the old one. Mark the old record archived only after the new record is verified. Do not rename or move files merely because the alternate mode is unavailable during one session.
-
-### Conflict resolution
-
-An older derived summary with a known JSON revision is expected drift: refresh only its derived sections. Both files existing is normal in mode A and is not by itself a conflict.
-
-If records disagree substantively, the authoritative mode is missing, or the learner edited progress in a derived note, read both records and compare revisions and timestamps. Timestamps help explain history but do not establish correctness. Ask which progress is correct before replacing it; preserve both originals until resolution. Record the chosen authority and reconcile or archive the superseded progress record without deleting unrelated notes or annotations. Do not silently choose whichever file is newest.
-
-## Excalidraw handoff
-
-The Excalidraw MCP server, Obsidian MCP server, and Obsidian's Excalidraw plugin are separate capabilities. Connecting both MCP servers does not automatically synchronize a scene into the vault. Use an actually supported export and attachment write. Editable plugin-specific formats require verified plugin compatibility; otherwise save an available image export and text explanation. If no export exists, link a real returned URL or mark the diagram session-only.
-
-## Failure path
-
-If the vault is unavailable, continue the lesson and produce a copyable note or save to an already authorized local fallback. Clearly label it unsynced and record the intended vault-relative destination. After an ambiguous write, check its result before considering a later learner-requested retry; do not automatically retry writes. Do not mark any note or attachment saved until verified.
-
-
-## Timeouts and sequential writes
-
-Read [integration resilience](integration-resilience.md) before writes. Use a 5-second write timeout and a 2-second verification read when supported by the host. This documentation cannot override a host's fixed timeout.
-
-In JSON mode save state first, then the primary review note, then secondary links and summaries. If a primary is unconfirmed, stop dependent writes. If a secondary fails, report the saved primary and the failed secondary independently. In notes-only mode, a failed `Start.md` update leaves the resume record stale even when a review saved.
-
-Do not automatically retry Obsidian writes, including after authentication or availability failures. A read-back check may confirm a timed-out write; an unknown result must stay unknown. These steps preserve partial results but do not create atomicity across notes.
+If the vault is unavailable, continue teaching in chat and produce a copyable draft (or save to an authorized local fallback) clearly labeled unsynced with its intended `Learning/<course>/` destination.
