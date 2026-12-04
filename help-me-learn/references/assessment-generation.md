@@ -4,9 +4,9 @@
 
 Read when creating chapter questions or assessing a custom topic. [Assessment](assessment.md) covers collection, grading, and evidence. These adjustable patterns do not prescribe test length or prove mastery.
 
-## Base pattern: 3–5 questions per outcome set
+## Base pattern: 1–3+ questions per outcome (chapter `<= 3` outcomes)
 
-Aim for one or two angles per taught outcome within a manageable set. A question may target two related outcomes if its criteria distinguish their evidence.
+Aim for one or two angles per taught outcome so a chapter set stays compact (typically 3–5 questions across `<= 3` chapter outcomes, or up to 6 when covering two angles for all three). A question may target two related outcomes if its criteria distinguish their evidence.
 
 | Type | What it checks | Example |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ Use **I — Interleaved contrast** only after brief initial familiarity (blockin
 | 2–3 | E + A + T | Deeper coverage including a misconception. |
 | 3+ | Add W or I where useful | Extended reasoning or post-blocking contrast across confusable categories; retention still needs a later check. |
 
-A five-question set might use Q1 E and Q2 A for outcome 1, Q3 E/A and Q4 T for outcome 2, and Q5 E for outcome 3. This tests **three outcomes**; outcome 3 lacks application evidence. For large chapters, split assessment or state what remains unassessed.
+A five-question set might use Q1 E and Q2 A for outcome 1, Q3 E/A and Q4 T for outcome 2, and Q5 E for outcome 3, reporting `"Assessed: 3/3 outcomes; application evidence for 2/3."` (or adding Q6 A so outcome 3 also gets application evidence). State explicitly what remains unassessed whenever time or scope caps the set.
 
 ## Sequence without giving away answers
 
@@ -39,11 +39,11 @@ Avoid: “The numerator, which counts selected pieces, tells you what?” Prefer
 
 ## Prepare acceptance criteria first
 
-For each question, record its outcome IDs, core insight, acceptable wording or representations, partial-credit boundary, and likely misconceptions. Keep this key separate from learner-facing prompts. A local agent-notes file is not secret storage.
+Prepare acceptance criteria before collecting answers (`show` redacts criteria by default; pass `--include-keys` to reveal). For each question, record its `outcome_ids` and structured `criteria` (`core_insight`, `accepted`, `partial_boundary`, `misconceptions`) plus `criteria_sha` when persisting `chapter-check` questions in JSON state (see [state fields](state-fields.md)). Keep this key separate from learner-facing prompts; local notes remain presentation separation, not secret storage.
 
 For fractions, watch for swapped numerator/denominator meanings, unequal pieces, or assuming every fraction is below one. A numerator **can** be zero; a denominator cannot. Accept valid visual, verbal, numeric, or alternative procedural answers when they demonstrate the intended outcome.
 
-Link inspected source IDs and locators using the [extraction schema](state-schema.md#resource-extraction-schema). Check the key against the source before evaluating; correct a flawed question or key openly.
+Link inspected source IDs and locators using the [extraction schema](extraction-schema.md). Check the key against the source before evaluating; correct a flawed question or key openly.
 
 ## Custom topics and domain patterns
 
