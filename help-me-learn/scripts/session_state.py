@@ -2,20 +2,24 @@
 
 import argparse
 from contextlib import contextmanager
+import copy
 from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
 
+SKILL_ROOT = Path(__file__).resolve().parents[1]
 STATUSES = {"unassessed", "needs-practice", "demonstrated-with-help", "demonstrated-independently"}
 PHASES = {"intake", "learning", "assessment", "review", "paused", "complete"}
 ASSISTANCE_RANK = {"none": 0, "hint": 1, "solution": 2}
 FADING_STEPS = ("worked", "faded", "independent")
 BLOOM_LEVELS = ("understand", "apply", "analyze", "evaluate", "create")
+REDACTED_VALUE = "[REDACTED]"
 
 
 def require(condition, message):
@@ -150,7 +154,10 @@ def validate(state):
                     f"question outcome not in its chapter: {oid}")
 
     attempts = records(state["attempts"], "attempts")
-    for attempt in attempts.values():
+    assisted_before_attempt = {}
+    had_assisted_on_question = set()
+    latest_attempt_by_outcome = {}
+    for attempt in state["attempts"]:
         fields(attempt, ["question_id", "answer", "assistance", "feedback", "kind"], "attempt")
         qid = attempt["question_id"]
         require(isinstance(qid, str) and qid in questions, "unknown attempt question")
@@ -160,7 +167,9 @@ def validate(state):
         require(attempt["kind"] in ("practice", "chapter-check", "retry", "delayed-retrieval", "repair"), "invalid attempt kind")
         if attempt["kind"] == "delayed-retrieval":
             string(attempt.get("date"), "delayed-retrieval.date", True)
-            date.fromisoformat(attempt["date"])
+            iso_date(attempt["date"], "delayed-retrieval.date")
+        elif "date" in attempt:
+            iso_date(attempt["date"], "attempt.date")
         if "confidence" in attempt:
             require(type(attempt["confidence"]) is int and 1 <= attempt["confidence"] <= 5,
                     "attempt.confidence must be an integer 1..5")
@@ -169,6 +178,15 @@ def validate(state):
                     "invalid attempt.fading_step")
         if "next_review_date" in attempt:
             iso_date(attempt["next_review_date"], "attempt.next_review_date")
+        if "result" in attempt:
+            require(attempt["result"] in ("pass", "fail"), "attempt.result must be 'pass' or 'fail'")
+
+        aid = attempt["id"]
+        assisted_before_attempt[aid] = qid in had_assisted_on_question
+        if attempt["assistance"] != "none" or attempt.get("fading_step") in ("worked", "faded"):
+            had_assisted_on_question.add(qid)
+        for oid in questions[qid]["outcome_ids"]:
+            latest_attempt_by_outcome[oid] = attempt
 
     for oid, (_, outcome) in all_outcomes.items():
         evidence = outcome["evidence_attempt_ids"]
@@ -178,8 +196,20 @@ def validate(state):
         if outcome["status"] != "unassessed":
             require(bool(evidence), "assessed outcome requires evidence")
         if outcome["status"] == "demonstrated-independently":
-            require(any(attempts[aid]["assistance"] == "none" for aid in evidence),
-                    "independent outcome needs at least one unassisted attempt")
+            require(any(
+                attempts[aid]["assistance"] == "none"
+                and attempts[aid].get("fading_step") in (None, "independent")
+                and attempts[aid].get("result") != "fail"
+                and not assisted_before_attempt[aid]
+                for aid in evidence
+            ), "independent outcome needs at least one unassisted independent attempt on a fresh question with no earlier assisted attempt")
+        latest = latest_attempt_by_outcome.get(oid)
+        if latest is not None and latest.get("result") == "fail":
+            if latest["kind"] == "delayed-retrieval" or latest["id"] in evidence:
+                require(outcome["status"] == "needs-practice",
+                        f"failed attempt '{latest['id']}' requires outcome '{oid}' status to be 'needs-practice'")
+                require(latest["id"] in evidence,
+                        f"failed attempt '{latest['id']}' must be recorded in '{oid}'.evidence_attempt_ids")
 
     position = state["position"]
     fields(position, ["chapter_id", "unit_id", "phase", "question_id"], "position")
@@ -273,7 +303,7 @@ def repair(state, chapter_id, generate=False):
 
 
 def due(state, target_date=None):
-    """Report due or overdue outcomes from each outcome's latest attempt without mutating state."""
+    """Partition outcomes with evidence into due, scheduled, and unscheduled queues."""
     validate(state)
     if target_date is None:
         target_dt = datetime.now(timezone.utc).date()
@@ -287,37 +317,94 @@ def due(state, target_date=None):
             latest_attempt[oid] = attempt
 
     due_outcomes = []
+    scheduled_outcomes = []
+    unscheduled_outcomes = []
     for chapter in state["chapters"]:
         for outcome in chapter["outcomes"]:
-            latest = latest_attempt.get(outcome["id"])
-            if not latest or "next_review_date" not in latest:
+            oid = outcome["id"]
+            latest = latest_attempt.get(oid)
+            has_evidence = bool(outcome["evidence_attempt_ids"]) or latest is not None
+            if not has_evidence:
                 continue
+            base_item = {
+                "outcome_id": oid,
+                "chapter_id": chapter["id"],
+                "chapter_title": chapter["title"],
+                "description": outcome["description"],
+                "status": outcome["status"],
+            }
+            if "bloom_level" in outcome:
+                base_item["bloom_level"] = outcome["bloom_level"]
+            if latest is None or "next_review_date" not in latest:
+                unscheduled_item = dict(base_item, reason="latest attempt has no next_review_date")
+                if latest is not None:
+                    unscheduled_item["attempt_id"] = latest["id"]
+                unscheduled_outcomes.append(unscheduled_item)
+                continue
+
             review_str = latest["next_review_date"]
             review_dt = iso_date(review_str, "attempt.next_review_date")
+            base_item["attempt_id"] = latest["id"]
+            base_item["next_review_date"] = review_str
             if review_dt <= target_dt:
-                item = {
-                    "outcome_id": outcome["id"],
-                    "chapter_id": chapter["id"],
-                    "chapter_title": chapter["title"],
-                    "description": outcome["description"],
-                    "status": outcome["status"],
-                    "attempt_id": latest["id"],
-                    "next_review_date": review_str,
-                    "overdue_days": (target_dt - review_dt).days,
-                }
-                if "bloom_level" in outcome:
-                    item["bloom_level"] = outcome["bloom_level"]
-                due_outcomes.append(item)
+                base_item["days_since_due"] = (target_dt - review_dt).days
+                due_outcomes.append(base_item)
+            else:
+                base_item["days_until_due"] = (review_dt - target_dt).days
+                scheduled_outcomes.append(base_item)
 
     due_outcomes.sort(key=lambda item: (item["next_review_date"], item["chapter_id"], item["outcome_id"]))
+    scheduled_outcomes.sort(key=lambda item: (item["next_review_date"], item["chapter_id"], item["outcome_id"]))
+    unscheduled_outcomes.sort(key=lambda item: (item["chapter_id"], item["outcome_id"]))
     return {
         "target_date": target_dt.isoformat(),
         "due_outcomes": due_outcomes,
+        "scheduled_outcomes": scheduled_outcomes,
+        "unscheduled_outcomes": unscheduled_outcomes,
         "recommended_session_cap_note": (
             "Cap spaced-retrieval review items at <= 30% of the current session budget "
             "so review does not crowd out new study."
         ),
     }
+
+
+def show_state(state, include_keys=False):
+    if include_keys:
+        return state
+    redacted = copy.deepcopy(state)
+    for question in redacted["questions"]:
+        for secret_field in ("criteria", "answer", "key"):
+            if secret_field in question:
+                question[secret_field] = REDACTED_VALUE
+    return redacted
+
+
+def check_init_path(path):
+    target = Path(path).resolve()
+    if target == SKILL_ROOT or target.is_relative_to(SKILL_ROOT):
+        raise ValueError(f"refusing to initialize learner state inside skill folder: {SKILL_ROOT}")
+    warnings = []
+    repo_root = None
+    for ancestor in target.parents:
+        if (ancestor / ".git").exists():
+            repo_root = ancestor
+            break
+    if repo_root is not None:
+        is_ignored = False
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(repo_root), "check-ignore", "-q", str(target)],
+                capture_output=True,
+                text=True,
+            )
+            is_ignored = proc.returncode == 0
+        except OSError:
+            is_ignored = False
+        if not is_ignored:
+            warnings.append(
+                f"Target '{target}' is inside git repository '{repo_root}' and not gitignored; keep learner state outside project repos or add it to .gitignore."
+            )
+    return warnings
 
 
 def reject_constant(value):
@@ -413,6 +500,8 @@ def main():
         if command == "init":
             child.add_argument("--topic", default="")
             child.add_argument("--goal", default="")
+        if command == "show":
+            child.add_argument("--include-keys", action="store_true", help="include unredacted question criteria, answers, and keys")
         if command == "update":
             child.add_argument("--from", dest="candidate", required=True, type=Path)
         if command in ("readiness", "repair"):
@@ -424,23 +513,28 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "init":
-            template = Path(__file__).resolve().parents[1] / "assets" / "session-state.json"
+            warnings = check_init_path(args.path)
+            template = SKILL_ROOT / "assets" / "session-state.json"
             state = read_state(template)
             state.update(topic=args.topic, goal=args.goal)
             result = save_state(args.path, state, initialize=True)
+            output = {"ok": True, "revision": result["revision"], "warnings": warnings}
+        elif args.command == "show":
+            output = show_state(read_state(args.path), include_keys=args.include_keys)
+        elif args.command == "validate":
+            result = read_state(args.path)
+            output = {"ok": True, "revision": result["revision"]}
         elif args.command == "update":
             require(args.path.resolve() != args.candidate.resolve(), "candidate must be a separate file")
             result = save_state(args.path, read_state(args.candidate))
+            output = {"ok": True, "revision": result["revision"]}
         elif args.command == "readiness":
-            result = readiness(read_state(args.path), args.chapter)
+            output = readiness(read_state(args.path), args.chapter)
         elif args.command == "repair":
-            result = repair(read_state(args.path), args.chapter, args.generate)
+            output = repair(read_state(args.path), args.chapter, args.generate)
         elif args.command == "due":
-            result = due(read_state(args.path), args.date)
-        else:
-            result = read_state(args.path)
-        print(json.dumps(result if args.command in ("show", "readiness", "repair", "due") else {"ok": True, "revision": result["revision"]},
-                         ensure_ascii=False, indent=2))
+            output = due(read_state(args.path), args.date)
+        print(json.dumps(output, ensure_ascii=False, indent=2))
     except (OSError, ValueError, TypeError) as exc:
         print(f"State error: {exc}", file=sys.stderr)
         return 1
