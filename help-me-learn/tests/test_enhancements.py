@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from test_helpers import ROOT, initial, assessed, state, resource
@@ -116,6 +118,38 @@ class ReadinessTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertIn("prerequisite cycle", result.stderr)
 
+    def test_bloom_warnings_on_higher_order_outcomes(self):
+        candidate = course()
+        candidate["chapters"][0]["outcomes"][0]["bloom_level"] = "understand"
+        candidate["chapters"][1]["outcomes"][0]["bloom_level"] = "analyze"
+        report = state.readiness(candidate, "c2")
+        self.assertEqual(report["readiness"], "ready")
+        warnings = report["details"]["bloom_warnings"]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["outcome_id"], "o2")
+        self.assertEqual(warnings[0]["prerequisite_outcome_id"], "o1")
+        self.assertEqual(warnings[0]["prerequisite_bloom_level"], "understand")
+
+        # Missing bloom_level on transitive prerequisite also triggers bloom_warnings
+        candidate2 = course()
+        candidate2["chapters"][0]["outcomes"][0]["prerequisite_outcome_ids"] = ["o0"]
+        candidate2["chapters"][0]["outcomes"].append({
+            "id": "o0", "description": "Equal pieces",
+            "status": "demonstrated-independently", "evidence_attempt_ids": ["a0"],
+        })
+        candidate2["questions"].append({"id": "q0", "chapter_id": "c1", "outcome_ids": ["o0"], "prompt": "Equal pieces?"})
+        candidate2["attempts"].append({"id": "a0", "question_id": "q0", "answer": "Same size", "assistance": "none",
+                                       "feedback": "Correct", "kind": "chapter-check"})
+        candidate2["chapters"][0]["outcomes"][0]["bloom_level"] = "apply"
+        candidate2["chapters"][1]["outcomes"][0]["bloom_level"] = "create"
+        report2 = state.readiness(candidate2, "c2")
+        self.assertEqual(report2["readiness"], "ready")
+        self.assertEqual([w["prerequisite_outcome_id"] for w in report2["details"]["bloom_warnings"]], ["o0"])
+
+        # Prerequisite with apply+ clears bloom_warnings
+        candidate["chapters"][0]["outcomes"][0]["bloom_level"] = "apply"
+        self.assertEqual(state.readiness(candidate, "c2")["details"]["bloom_warnings"], [])
+
 
 class RepairTests(unittest.TestCase):
     def test_no_gaps_no_questions(self):
@@ -193,10 +227,14 @@ class DueTests(unittest.TestCase):
         self.assertEqual(report["target_date"], "2026-09-10")
         self.assertEqual([item["outcome_id"] for item in report["due_outcomes"]], ["o1", "o2"])
         self.assertEqual(report["due_outcomes"][0]["next_review_date"], "2026-09-08")
-        self.assertEqual(report["due_outcomes"][0]["overdue_days"], 2)
+        self.assertEqual(report["due_outcomes"][0]["days_since_due"], 2)
         self.assertEqual(report["due_outcomes"][0]["bloom_level"], "apply")
         self.assertEqual(report["due_outcomes"][1]["attempt_id"], "a4")
-        self.assertEqual(report["due_outcomes"][1]["overdue_days"], 0)
+        self.assertEqual(report["due_outcomes"][1]["days_since_due"], 0)
+        self.assertEqual([item["outcome_id"] for item in report["scheduled_outcomes"]], ["o3"])
+        self.assertEqual(report["scheduled_outcomes"][0]["days_until_due"], 10)
+        self.assertEqual(report["unscheduled_outcomes"], [])
+        self.assertNotIn("overdue", json.dumps(report).lower())
         self.assertIn("30%", report["recommended_session_cap_note"])
 
         with tempfile.TemporaryDirectory() as directory:
@@ -223,6 +261,134 @@ class DueTests(unittest.TestCase):
             self.assertNotEqual(bad_res.returncode, 0)
             self.assertEqual(bad_res.stdout, "")
             self.assertIn("State error:", bad_res.stderr)
+
+    def test_due_three_way_partition_and_timezone(self):
+        candidate = course()
+        # o1 has a1 (no next_review_date -> unscheduled); add o3 (due), o4 (scheduled), o5 (no evidence)
+        candidate["chapters"][1]["outcomes"].extend([
+            {"id": "o3", "description": "Due item", "status": "demonstrated-independently", "evidence_attempt_ids": ["a3"]},
+            {"id": "o4", "description": "Future item", "status": "demonstrated-independently", "evidence_attempt_ids": ["a4"]},
+            {"id": "o5", "description": "Unassessed item", "status": "unassessed", "evidence_attempt_ids": []},
+        ])
+        candidate["questions"].extend([
+            {"id": "q3", "chapter_id": "c2", "outcome_ids": ["o3"], "prompt": "Q3"},
+            {"id": "q4", "chapter_id": "c2", "outcome_ids": ["o4"], "prompt": "Q4"},
+        ])
+        candidate["attempts"].extend([
+            {"id": "a3", "question_id": "q3", "answer": "ans", "assistance": "none",
+             "feedback": "ok", "kind": "chapter-check", "next_review_date": "2026-09-09"},
+            {"id": "a4", "question_id": "q4", "answer": "ans", "assistance": "none",
+             "feedback": "ok", "kind": "chapter-check", "next_review_date": "2026-09-15"},
+        ])
+        report = state.due(candidate, "2026-09-10")
+        due_ids = {i["outcome_id"] for i in report["due_outcomes"]}
+        sched_ids = {i["outcome_id"] for i in report["scheduled_outcomes"]}
+        unsched_ids = {i["outcome_id"] for i in report["unscheduled_outcomes"]}
+        self.assertEqual(due_ids, {"o3"})
+        self.assertEqual(sched_ids, {"o4"})
+        self.assertEqual(unsched_ids, {"o1"})
+        self.assertEqual(report["unscheduled_outcomes"][0]["reason"], "latest attempt has no next_review_date")
+        self.assertEqual(due_ids & sched_ids, set())
+        self.assertEqual(due_ids & unsched_ids, set())
+        self.assertEqual(sched_ids & unsched_ids, set())
+
+        # preferences.timezone shifts default today near midnight UTC
+        candidate["preferences"]["timezone"] = "America/New_York"
+        fixed_utc = datetime(2026, 9, 10, 2, 0, 0, tzinfo=timezone.utc)
+        class FakeDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_utc.astimezone(tz) if tz else fixed_utc.replace(tzinfo=None)
+        with patch.object(state, "datetime", FakeDatetime):
+            ny_report = state.due(candidate)
+        self.assertEqual(ny_report["target_date"], "2026-09-09")
+
+    def test_schedule_ladder_and_update_auto_schedule(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            cand_path = Path(directory) / "cand.json"
+            script = str(ROOT / "scripts" / "session_state.py")
+            base = assessed()
+            state.save_state(path, base, initialize=True)
+
+            # 1st independent pass -> +1 day (2026-09-02)
+            s1 = subprocess.run([sys.executable, script, "schedule", str(path), "--date", "2026-09-01"],
+                                capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(s1.returncode, 0, s1.stderr)
+            d1 = json.loads(s1.stdout)
+            self.assertTrue(d1["changed"])
+            self.assertEqual(d1["scheduled"][0]["interval_days"], 1)
+            self.assertEqual(d1["scheduled"][0]["next_review_date"], "2026-09-02")
+
+            # Consecutive independent passes via update --auto-schedule: 4, 14, 45, 45 days
+            expected_dates = [
+                ("2026-09-02", 4, "2026-09-06"),
+                ("2026-09-06", 14, "2026-09-20"),
+                ("2026-09-20", 45, "2026-11-04"),
+                ("2026-11-04", 45, "2026-12-19"),
+            ]
+            for idx, (att_date, expected_days, expected_next) in enumerate(expected_dates, 2):
+                cand = state.read_state(path)
+                cand["attempts"].append({
+                    "id": f"a{idx}", "question_id": "q1", "answer": "5/6",
+                    "assistance": "none", "feedback": "Retained",
+                    "kind": "delayed-retrieval", "date": att_date, "result": "pass",
+                })
+                cand_path.write_text(json.dumps(cand), encoding="utf-8")
+                up = subprocess.run([sys.executable, script, "update", str(path), "--from", str(cand_path), "--auto-schedule"],
+                                    capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(up.returncode, 0, up.stderr)
+                saved = state.read_state(path)
+                self.assertEqual(saved["attempts"][-1]["next_review_date"], expected_next)
+
+            # Pass with help -> 1 day
+            cand = state.read_state(path)
+            cand["questions"].append({"id": "q2", "chapter_id": "c1", "outcome_ids": ["o1"], "prompt": "1/3 + 1/6?"})
+            cand["attempts"].append({
+                "id": "a6", "question_id": "q2", "answer": "3/6", "assistance": "hint",
+                "feedback": "Used hint", "kind": "retry", "date": "2026-12-19", "result": "pass",
+            })
+            cand["chapters"][0]["outcomes"][0].update(status="demonstrated-with-help", evidence_attempt_ids=["a6"])
+            cand_path.write_text(json.dumps(cand), encoding="utf-8")
+            up_help = subprocess.run([sys.executable, script, "update", str(path), "--from", str(cand_path), "--auto-schedule"],
+                                     capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(up_help.returncode, 0, up_help.stderr)
+            self.assertEqual(state.read_state(path)["attempts"][-1]["next_review_date"], "2026-12-20")
+
+    def test_failed_delayed_retrieval_downgrades_status_and_resets_interval(self):
+        base = assessed()
+        base["attempts"].append({
+            "id": "a2", "question_id": "q1", "answer": "2/5", "assistance": "none",
+            "feedback": "Added denominators", "kind": "delayed-retrieval",
+            "date": "2026-09-10", "result": "fail",
+        })
+        # Validation rejects if status remains demonstrated-independently
+        with self.assertRaisesRegex(ValueError, "needs-practice"):
+            state.validate(base)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            cand_path = Path(directory) / "cand.json"
+            script = str(ROOT / "scripts" / "session_state.py")
+            state.save_state(path, assessed(), initialize=True)
+
+            # Appending failed delayed-retrieval with --auto-schedule sets needs-practice + evidence + 1 day
+            cand = state.read_state(path)
+            cand["attempts"].append({
+                "id": "a2", "question_id": "q1", "answer": "2/5", "assistance": "none",
+                "feedback": "Added denominators", "kind": "delayed-retrieval",
+                "date": "2026-09-10", "result": "fail",
+            })
+            cand_path.write_text(json.dumps(cand), encoding="utf-8")
+            res = subprocess.run([sys.executable, script, "update", str(path), "--from", str(cand_path), "--auto-schedule"],
+                                 capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            saved = state.read_state(path)
+            outcome = saved["chapters"][0]["outcomes"][0]
+            self.assertEqual(outcome["status"], "needs-practice")
+            self.assertIn("a2", outcome["evidence_attempt_ids"])
+            self.assertEqual(saved["attempts"][0]["answer"], "5/6 using sixths")
+            self.assertEqual(saved["attempts"][1]["next_review_date"], "2026-09-11")
 
 
 class BlockExtractionTests(unittest.TestCase):

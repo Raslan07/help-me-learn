@@ -1,12 +1,17 @@
 import builtins
+from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import uuid
 import zipfile
 
 
@@ -174,6 +179,7 @@ class StateTests(unittest.TestCase):
     def test_optional_attempt_and_outcome_fields_validation(self):
         candidate = assessed()
         candidate["chapters"][0]["outcomes"][0]["bloom_level"] = "apply"
+        candidate["chapters"][0]["outcomes"][0]["status"] = "demonstrated-with-help"
         candidate["attempts"][0].update(confidence=4, fading_step="faded", next_review_date="2026-09-15")
         state.validate(candidate)
 
@@ -181,8 +187,9 @@ class StateTests(unittest.TestCase):
             c = assessed()
             c["chapters"][0]["outcomes"][0]["bloom_level"] = level
             state.validate(c)
-        for step in ("worked", "faded", "independent"):
+        for step, status in (("worked", "demonstrated-with-help"), ("faded", "demonstrated-with-help"), ("independent", "demonstrated-independently")):
             c = assessed()
+            c["chapters"][0]["outcomes"][0]["status"] = status
             c["attempts"][0]["fading_step"] = step
             state.validate(c)
         for conf in (1, 5):
@@ -224,6 +231,245 @@ class StateTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("State error:", completed.stderr)
         self.assertEqual(state.read_state(self.path)["revision"], 1)
+
+    def test_b3_independent_evidence_matrix_and_contamination(self):
+        # worked / faded fading_step cannot prove demonstrated-independently
+        for step in ("worked", "faded"):
+            bad = assessed()
+            bad["attempts"][0]["fading_step"] = step
+            with self.assertRaisesRegex(ValueError, "independent outcome"):
+                state.validate(bad)
+            bad["chapters"][0]["outcomes"][0]["status"] = "demonstrated-with-help"
+            state.validate(bad)
+
+        # Retry on same question_id after earlier solution or hint cannot yield independent status
+        for earlier_assist in ("hint", "solution"):
+            contaminated = assessed()
+            contaminated["attempts"] = [
+                {"id": "a0", "question_id": "q1", "answer": "unsure", "assistance": earlier_assist,
+                 "feedback": "Guided", "kind": "practice"},
+                {"id": "a1", "question_id": "q1", "answer": "5/6", "assistance": "none",
+                 "feedback": "Copied?", "kind": "retry"},
+            ]
+            contaminated["chapters"][0]["outcomes"][0]["evidence_attempt_ids"] = ["a1"]
+            with self.assertRaisesRegex(ValueError, "independent outcome"):
+                state.validate(contaminated)
+            contaminated["chapters"][0]["outcomes"][0]["status"] = "demonstrated-with-help"
+            state.validate(contaminated)
+
+        # Fresh question_id q2 with unassisted independent attempt succeeds
+        fresh = assessed()
+        fresh["questions"].append({"id": "q2", "chapter_id": "c1", "outcome_ids": ["o1"], "prompt": "1/4 + 1/6?"})
+        fresh["attempts"] = [
+            {"id": "a0", "question_id": "q1", "answer": "unsure", "assistance": "solution",
+             "feedback": "Shown", "kind": "practice"},
+            {"id": "a1", "question_id": "q2", "answer": "5/12", "assistance": "none",
+             "fading_step": "independent", "feedback": "Solid", "kind": "retry"},
+        ]
+        state.validate(fresh)
+
+    def test_show_redaction_and_include_keys(self):
+        candidate = assessed()
+        criteria = {
+            "core_insight": "Convert to common denominator before adding numerators.",
+            "accepted": ["3/6 + 2/6 = 5/6", "0.5 + 0.333..."],
+            "partial_boundary": "Identifies LCM 6 but misadds numerators.",
+            "misconceptions": ["Adding denominators directly (2/5)."],
+        }
+        candidate["questions"][0].update(criteria=criteria, answer="5/6", key="Use 6ths")
+        saved = state.save_state(self.path, candidate, initialize=True)
+        expected_sha = state.canonical_criteria_sha(criteria)
+        self.assertEqual(saved["questions"][0]["criteria_sha"], expected_sha)
+
+        script = str(ROOT / "scripts" / "session_state.py")
+        redacted_res = subprocess.run([sys.executable, script, "show", str(self.path)], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(redacted_res.returncode, 0, redacted_res.stderr)
+        redacted = json.loads(redacted_res.stdout)
+        self.assertEqual(redacted["questions"][0]["criteria"], "[REDACTED]")
+        self.assertEqual(redacted["questions"][0]["answer"], "[REDACTED]")
+        self.assertEqual(redacted["questions"][0]["key"], "[REDACTED]")
+        self.assertEqual(redacted["questions"][0]["criteria_sha"], expected_sha)
+
+        full_res = subprocess.run([sys.executable, script, "show", str(self.path), "--include-keys"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(full_res.returncode, 0, full_res.stderr)
+        full = json.loads(full_res.stdout)
+        self.assertEqual(full["questions"][0]["criteria"], criteria)
+        self.assertEqual(full["questions"][0]["answer"], "5/6")
+        self.assertEqual(full["questions"][0]["key"], "Use 6ths")
+
+    def test_criteria_and_canonical_sha_validation(self):
+        candidate = assessed()
+        criteria = {
+            "core_insight": "Equal denominators",
+            "accepted": ["5/6"],
+            "partial_boundary": "Finds 6 only",
+            "misconceptions": ["Adds denominators"],
+        }
+        sha = state.canonical_criteria_sha(criteria)
+        candidate["questions"][0]["criteria"] = criteria
+        candidate["questions"][0]["criteria_sha"] = sha
+        candidate["attempts"][0]["criteria_sha"] = sha
+        state.validate(candidate)
+
+        bad_sha = assessed()
+        bad_sha["questions"][0]["criteria"] = criteria
+        bad_sha["questions"][0]["criteria_sha"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "criteria_sha"):
+            state.validate(bad_sha)
+
+        bad_criteria = assessed()
+        bad_criteria["questions"][0]["criteria"] = {"core_insight": ""}
+        with self.assertRaises(ValueError):
+            state.validate(bad_criteria)
+
+        bad_attempt_sha = assessed()
+        bad_attempt_sha["attempts"][0]["criteria_sha"] = "not-hex"
+        with self.assertRaisesRegex(ValueError, "criteria_sha"):
+            state.validate(bad_attempt_sha)
+
+    def test_lock_metadata_and_break_lock(self):
+        state.save_state(self.path, initial(), initialize=True)
+        lock = self.path.with_name("state.json.lock")
+
+        with state.file_lock(self.path):
+            meta = json.loads(lock.read_text(encoding="utf-8"))
+            self.assertEqual(meta["pid"], os.getpid())
+            self.assertEqual(meta["host"], socket.gethostname())
+            self.assertTrue(datetime.fromisoformat(meta["timestamp"]))
+
+        # Recent lock with live PID cannot be broken
+        old_ts = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+        recent_ts = datetime.now(timezone.utc).isoformat()
+        lock.write_text(json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "timestamp": recent_ts}))
+        with self.assertRaisesRegex(ValueError, "does not exceed"):
+            state.unlock_state(self.path, lock_max_age=300)
+
+        # Expired lock with LIVE local PID still cannot be broken
+        lock.write_text(json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "timestamp": old_ts}))
+        with self.assertRaisesRegex(ValueError, "still alive"):
+            state.unlock_state(self.path, lock_max_age=300)
+
+        # Obtain a genuine dead PID via a short-lived child process
+        dead_proc = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+        dead_pid = int(dead_proc.stdout.strip())
+        lock.write_text(json.dumps({"pid": dead_pid, "host": socket.gethostname(), "timestamp": old_ts}))
+
+        script = str(ROOT / "scripts" / "session_state.py")
+        cand = self.path.with_name("cand.json")
+        cand.write_text(json.dumps(state.read_state(self.path)))
+        res = subprocess.run([sys.executable, script, "update", str(self.path), "--from", str(cand), "--break-lock"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(lock.exists())
+
+        # unlock CLI command also works on expired dead lock
+        lock.write_text(json.dumps({"pid": dead_pid, "host": socket.gethostname(), "timestamp": old_ts}))
+        ures = subprocess.run([sys.executable, script, "unlock", str(self.path), "--break-lock"], capture_output=True, text=True)
+        self.assertEqual(ures.returncode, 0, ures.stderr)
+        self.assertTrue(json.loads(ures.stdout)["unlocked"])
+        self.assertFalse(lock.exists())
+
+    def test_migrate_course_id_and_min_helper_version(self):
+        script = str(ROOT / "scripts" / "session_state.py")
+        res = subprocess.run([sys.executable, script, "init", str(self.path), "--topic", "Graphs"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["min_helper_version"], state.HELPER_VERSION)
+        self.assertEqual(uuid.UUID(payload["course_id"]).version, 4)
+
+        # Legacy v1 file without course_id or min_helper_version migrates idempotently
+        legacy_path = self.path.with_name("legacy.json")
+        legacy = initial()
+        legacy.pop("course_id", None)
+        legacy.pop("min_helper_version", None)
+        legacy_path.write_text(json.dumps(legacy), encoding="utf-8")
+
+        m1 = subprocess.run([sys.executable, script, "migrate", str(legacy_path)], capture_output=True, text=True)
+        self.assertEqual(m1.returncode, 0, m1.stderr)
+        d1 = json.loads(m1.stdout)
+        self.assertTrue(d1["migrated"])
+        self.assertEqual(d1["revision"], 1)
+
+        m2 = subprocess.run([sys.executable, script, "migrate", str(legacy_path)], capture_output=True, text=True)
+        self.assertEqual(m2.returncode, 0, m2.stderr)
+        d2 = json.loads(m2.stdout)
+        self.assertFalse(d2["migrated"])
+        self.assertEqual(d2["revision"], 1)
+        self.assertEqual(d2["course_id"], d1["course_id"])
+
+        future = initial()
+        future["min_helper_version"] = "99.0.0"
+        with self.assertRaisesRegex(ValueError, "requires helper >="):
+            state.validate(future)
+
+    def test_secret_scan_warning_on_update(self):
+        state.save_state(self.path, assessed(), initialize=True)
+        script = str(ROOT / "scripts" / "session_state.py")
+        cand_path = self.path.with_name("cand.json")
+        for idx, secret in enumerate([
+            "my key sk-proj-abcdefghijklmnop",
+            "token ghp_1234567890abcdef",
+            "aws AKIAIOSFODNN7EXAMPLE",
+            "hdr Bearer abcdef123456",
+            "-----BEGIN RSA PRIVATE KEY-----\nABC",
+        ], 2):
+            cand = state.read_state(self.path)
+            cand["attempts"].append({
+                "id": f"a{idx}", "question_id": "q1", "answer": secret,
+                "assistance": "hint", "feedback": "Check", "kind": "retry",
+            })
+            cand_path.write_text(json.dumps(cand), encoding="utf-8")
+            res = subprocess.run([sys.executable, script, "update", str(self.path), "--from", str(cand_path)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            self.assertTrue(out["warnings"], f"Expected warning for {secret}")
+
+    def test_init_skill_folder_refusal_and_git_warning(self):
+        script = str(ROOT / "scripts" / "session_state.py")
+        bad_target = ROOT / "assets" / "do-not-create.json"
+        res = subprocess.run([sys.executable, script, "init", str(bad_target)], capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("skill folder", res.stderr)
+        self.assertFalse(bad_target.exists())
+
+        with tempfile.TemporaryDirectory() as git_dir:
+            repo = Path(git_dir)
+            git_init = subprocess.run(["git", "init", str(repo)], capture_output=True, text=True)
+            if git_init.returncode == 0:
+                tracked_target = repo / "state.json"
+                warn_res = subprocess.run([sys.executable, script, "init", str(tracked_target)], capture_output=True, text=True)
+                self.assertEqual(warn_res.returncode, 0, warn_res.stderr)
+                self.assertTrue(json.loads(warn_res.stdout)["warnings"])
+
+                (repo / ".gitignore").write_text("ignored.json\n", encoding="utf-8")
+                clean_target = repo / "ignored.json"
+                clean_res = subprocess.run([sys.executable, script, "init", str(clean_target)], capture_output=True, text=True)
+                self.assertEqual(clean_res.returncode, 0, clean_res.stderr)
+                self.assertEqual(json.loads(clean_res.stdout)["warnings"], [])
+
+    def test_preferences_confidence_prompts_and_timezone(self):
+        c = initial()
+        c["preferences"] = {"timezone": "America/New_York", "confidence_prompts": "off"}
+        state.validate(c)
+        c["preferences"]["confidence_prompts"] = "on"
+        state.validate(c)
+        for bad_prefs in (
+            {"confidence_prompts": "always"},
+            {"timezone": "Invalid/Timezone_Name"},
+            {"timezone": ""},
+        ):
+            bad = initial()
+            bad["preferences"] = bad_prefs
+            with self.assertRaises(ValueError):
+                state.validate(bad)
+
+    def test_state_schema_json_validity(self):
+        schema_path = ROOT / "assets" / "state.schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
+        self.assertEqual(set(schema["$defs"]["outcome"]["properties"]["status"]["enum"]), state.STATUSES)
+        self.assertEqual(set(schema["properties"]["position"]["properties"]["phase"]["enum"]), state.PHASES)
+        self.assertEqual(tuple(schema["$defs"]["attempt"]["properties"]["fading_step"]["enum"]), state.FADING_STEPS)
+        self.assertEqual(tuple(schema["$defs"]["outcome"]["properties"]["bloom_level"]["enum"]), state.BLOOM_LEVELS)
 
 
 class ExtractionTests(unittest.TestCase):
@@ -344,7 +590,101 @@ class ExtractionTests(unittest.TestCase):
         source.write_text("مثال", encoding="utf-8")
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / "extract_resource.py"), str(source), "--source-id", "s1"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["records"][0]["text"], "مثال")
+        parsed = json.loads(result.stdout)
+        self.assertEqual(parsed["records"][0]["text"], "مثال")
+        self.assertEqual(
+            parsed["extracted_blocks"][0]["block_sha256"],
+            hashlib.sha256("مثال".encode("utf-8")).hexdigest(),
+        )
+
+    def test_docx_xml_entity_and_doctype_rejected(self):
+        for payload in (
+            '<!DOCTYPE foo [<!ENTITY xxe "boom">]><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+            '<!ENTITY bar "baz"><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+        ):
+            source = self.directory / "evil.docx"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("word/document.xml", payload)
+            with self.assertRaisesRegex(ValueError, "unsafe XML"):
+                resource.extract(source, "s1")
+
+    def test_docx_zip_bomb_and_uncompressed_limit_rejected(self):
+        source = self.directory / "bomb.docx"
+        big_text = "A" * 250_000
+        xml = f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{big_text}</w:t></w:r></w:p></w:body></w:document>'
+        with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", xml)
+        with self.assertRaisesRegex(ValueError, "compression ratio"):
+            resource.extract(source, "s1")
+
+        # Also enforce total uncompressed archive limit
+        normal_xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>'
+        source2 = self.directory / "large_uncompressed.docx"
+        with zipfile.ZipFile(source2, "w") as archive:
+            archive.writestr("word/document.xml", normal_xml)
+        with patch.object(resource, "MAX_DOCX_UNCOMPRESSED_BYTES", 50):
+            with self.assertRaisesRegex(ValueError, "uncompressed archive exceeds"):
+                resource.extract(source2, "s1")
+
+    def test_file_size_limit_and_block_char_caps(self):
+        source = self.directory / "notes.md"
+        source.write_text("# H1\nAlpha\n\nBeta\n\nGamma\n", encoding="utf-8")
+        with patch.object(resource, "MAX_FILE_BYTES", 5):
+            with self.assertRaisesRegex(ValueError, "extraction limit"):
+                resource.extract(source, "s1")
+
+        with patch.object(resource, "MAX_EXTRACTED_BLOCKS", 2):
+            capped_blocks = resource.extract(source, "s1")
+            self.assertEqual(len(capped_blocks["extracted_blocks"]), 2)
+            self.assertTrue(any("resource_limit_blocks" in w for w in capped_blocks["warnings"]))
+            self.assertTrue(capped_blocks["metadata"]["truncated"])
+
+        with patch.object(resource, "MAX_EXTRACTED_CHARS", 6):
+            capped_chars = resource.extract(source, "s1")
+            self.assertTrue(any("resource_limit_chars" in w for w in capped_chars["warnings"]))
+            self.assertTrue(capped_chars["metadata"]["truncated"])
+
+    def test_extract_out_flag_and_stdout_size_cap(self):
+        source = self.directory / "notes.md"
+        source.write_text("# Topic\nSome content here.\n", encoding="utf-8")
+        out_file = self.directory / "out" / "extracted.json"
+        script = str(ROOT / "scripts" / "extract_resource.py")
+        res = subprocess.run(
+            [sys.executable, script, str(source), "--source-id", "s1", "--out", str(out_file)],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        summary = json.loads(res.stdout)
+        self.assertEqual(summary["status"], "extracted-not-reviewed")
+        self.assertEqual(summary["source_id"], "s1")
+        self.assertEqual(summary["total_blocks"], 2)
+        self.assertEqual(summary["output_path"], str(out_file.resolve()))
+        full = json.loads(out_file.read_text(encoding="utf-8"))
+        self.assertEqual(full["metadata"]["total_blocks"], 2)
+
+        # When stdout exceeds MAX_STDOUT_CHARS without --out, exit nonzero cleanly
+        big_source = self.directory / "big.txt"
+        big_source.write_text("word " * 60_000, encoding="utf-8")
+        fail_res = subprocess.run(
+            [sys.executable, script, str(big_source), "--source-id", "s1"],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertNotEqual(fail_res.returncode, 0)
+        self.assertIn("--out", fail_res.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec("pypdf"), "optional pypdf not installed")
+    def test_pdf_max_pages_cap_with_warning(self):
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        for _ in range(5):
+            writer.add_blank_page(width=200, height=200)
+        source = self.directory / "many.pdf"
+        writer.write(source)
+        with patch.object(resource, "MAX_PDF_PAGES", 3):
+            res = resource.extract(source, "s_pdf")
+        self.assertEqual(len(res["extracted_blocks"]), 3)
+        self.assertTrue(any("resource_limit_pdf_pages" in w for w in res["warnings"]))
+        self.assertTrue(res["metadata"]["truncated"])
 
 
 if __name__ == "__main__":
