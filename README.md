@@ -189,6 +189,16 @@ Useful requests:
 
 For a new agent session, provide the saved course location. Persistent memory depends on accessible saved records. More examples are in the [usage guide](help-me-learn/USAGE.md).
 
+## Capability tiers
+
+Help Me Learn separates the core teaching loop from optional local helpers and MCP integrations so you only load what your session uses:
+
+| Tier | What it includes | Status |
+| --- | --- | --- |
+| **Tier 0 — Text-only lesson loop** | [`SKILL.md`](help-me-learn/SKILL.md) plus minimal workflow/assessment references: one idea, one attempt, specific feedback, and a copyable `resume.md` note when stateless. | Instruction-reviewed; multi-agent behavioral evals not yet run live |
+| **Tier 1 — Validated JSON progress & extraction** | `session_state.py` (Mode A `state.json`, prerequisite `readiness` with `bloom_warnings`, `repair` drafts, `due`/`schedule` queue, lock recovery, secret warnings) and `extract_resource.py` (`--out` summary mode, parser resource limits, `block_sha256`, injection flagging). | **59 helper unit tests pass** (synthetic PDF/DOCX/state fixtures) |
+| **Tier 2 — Optional MCP integrations** | Connected **Obsidian** notes ([`obsidian.md`](help-me-learn/references/obsidian.md)) and **Excalidraw** diagrams ([`excalidraw.md`](help-me-learn/references/excalidraw.md)) under an outcome-based mutation protocol. | Instruction-reviewed; live MCP writes/exports not live-tested |
+
 ## Package contents
 
 <details>
@@ -199,25 +209,25 @@ help-me-learn/
 ├── SKILL.md          # Core teaching instructions
 ├── USAGE.md          # Practical prompts and usage guidance
 ├── VALIDATION.md     # Checks performed and known limits
-├── references/       # Assessment, source handling, state, and MCP workflows
-├── assets/           # Chapter, review, resume, and Obsidian templates
+├── references/       # Workflow, assessment, persistence, state, extraction, and MCP guides
+├── assets/           # Chapter, review, resume, Obsidian templates, and state.schema.json
 ├── scripts/          # Resource extraction and session-state helpers
 └── tests/            # Helper regression tests
 ```
 
-The Python helpers are optional. `session_state.py` validates and saves progress, checks prerequisite readiness, and drafts generic repair questions without changing state. `extract_resource.py` adds heading paths and source-scoped block IDs while preserving its original record format. Both use the standard library for their core work; PDF extraction needs `pypdf` in the Python environment running the script:
+The Python helpers are optional. `session_state.py` validates and saves progress, checks prerequisite readiness (including `bloom_warnings`), drafts generic repair questions, partitions `due` items, and schedules spaced-retrieval intervals deterministically. `extract_resource.py` adds heading paths, per-block `block_sha256` hashes, parser resource limits, and `--out` summary mode while preserving its original `records` format. Both use the standard library for their core work; PDF extraction needs `pypdf` in the Python environment running the script:
 
 ```bash
 python -m pip install pypdf
 ```
 
-Keep learner answers and progress in a separate workspace or selected vault. See [state schema and commands](help-me-learn/references/state-schema.md) before using the helpers directly.
+Keep learner answers and progress outside code repositories (defaulting to `~/.help-me-learn/<course-slug>/` or a selected vault). See [persistence choices](help-me-learn/references/persistence.md), [state commands](help-me-learn/references/state-commands.md), [state fields](help-me-learn/references/state-fields.md), [readiness, repair, and due](help-me-learn/references/readiness-repair-due.md), and [extraction schema](help-me-learn/references/extraction-schema.md) before using the helpers directly.
 
 </details>
 
 ## Validation and compatibility
 
-The local helper suite passed **36 tests** on Windows with Python 3.14.7, including prerequisite graphs, repair drafts, heading extraction, Unicode output, state validation, and failed-write recovery. The skill structure, reference links, and template YAML were also checked.
+The local helper suite passed **59 tests** on Windows with Python 3.14.3 (`2026-12-03`), covering `due` 3-way partitioning, deterministic `schedule` intervals, failed `delayed-retrieval` transitions, the 3-way independent-evidence matrix, `show` criteria redaction, `criteria_sha` checks, `readiness` graphs and `bloom_warnings`, repair drafts, lock metadata recovery (`--break-lock`), `migrate`, secret-scan warnings, `init` repo/skill guards, `state.schema.json` validity, parser resource/zip/XML limits, `--out` summary mode, `block_sha256`, and atomic-write recovery.
 
 Run the helper tests from the repository root:
 
@@ -225,12 +235,12 @@ Run the helper tests from the repository root:
 <summary><strong>Run the checks</strong></summary>
 
 ```bash
-python -m unittest discover -s help-me-learn/tests -v
+python -B -m unittest discover -s help-me-learn/tests -v
 ```
 
 </details>
 
-PDF integration tests skip if `pypdf` is absent. End-to-end installation and teaching behavior across all three CLIs have not been tested. MCP exports, vault writes, OCR, and rendering depend on the connected tools. Full details: [validation report](help-me-learn/VALIDATION.md).
+PDF integration tests skip if `pypdf` is absent. Multi-agent behavioral evaluations across Codex CLI, Claude Code, and OpenCode, live MCP vault writes/diagram exports, and OCR or real-world PDF layouts have not been live-tested. Full details: [validation report](help-me-learn/VALIDATION.md).
 
 ---
 

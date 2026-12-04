@@ -5,10 +5,10 @@ Keep this entire folder together. In an agent that can read local Markdown, use 
 ```text
 Read D:/help-me-learn/help-me-learn/SKILL.md and follow it for this learning session.
 I want to learn fractions. I have 10 minutes and want to add unlike fractions.
-Save my progress in D:/help-me-learn/my-learning/fractions when file access is available.
+Save my progress in ~/.help-me-learn/fractions/state.json when file access is available.
 ```
 
-Replace the topic and paths with your own. You can also provide PDFs, articles, documentation, documents, diagrams, or charts. With no file reader, paste the skill instructions and supply any referenced guidance needed for the task. The agent can teach in plain text without running helpers.
+Replace the topic and paths with your own (keep learner state outside this skill folder and outside git repositories unless explicitly confirmed). You can also provide PDFs, articles, documentation, documents, diagrams, or charts. With no file reader, paste the skill instructions and supply any referenced guidance needed for the task. The agent can teach in plain text without running helpers.
 
 The shared skill uses only Markdown, relative resource links, and basic name/description frontmatter. Codex CLI, OpenCode, and Claude Code installation/discovery behavior has not been tested here. This package makes no claim of automatic discovery or identical capabilities across those hosts. Explicit local-file loading requires a host with that capability.
 
@@ -16,37 +16,46 @@ The shared skill uses only Markdown, relative resource links, and basic name/des
 
 For optional MCP workflows and a ready-to-copy starting prompt, see [Using the integrations and studying effectively](#using-the-integrations-and-studying-effectively).
 
-- `scripts/session_state.py`: save/validate progress, check declared prerequisites with `readiness`, and suggest generic gap questions with `repair --generate`. The last two commands are read-only. Python standard library only; see [commands and schema](references/state-schema.md).
-- `scripts/extract_resource.py`: local UTF-8 text/Markdown and DOCX extraction with the standard library. PDF extraction requires optional `pypdf`. See [source handling](references/resources-and-visuals.md).
+- `scripts/session_state.py`: initialize, inspect, validate, migrate, and atomically update JSON progress (`init`, `show [--include-keys]`, `validate`, `update [--auto-schedule] [--break-lock]`, `unlock [--break-lock]`, `migrate`), check declared prerequisites and `bloom_warnings` with `readiness`, suggest generic gap questions with `repair --generate`, partition items with `due`, and compute spaced-retrieval review dates deterministically with `schedule` (or `update --auto-schedule`). `readiness`, `repair`, and `due` are read-only. Python 3.10+ standard library only; see [state commands](references/state-commands.md), [state fields](references/state-fields.md), [readiness, repair, and due](references/readiness-repair-due.md), and the [state JSON Schema](assets/state.schema.json) fallback.
+- `scripts/extract_resource.py`: local UTF-8 text/Markdown and DOCX extraction with the standard library. Pass `--out <json-path>` to write the full extract to disk and print a compact summary (`status`, `source_id`, `total_blocks`, `warnings`, `output_path`) so large documents do not flood context. Enforces input file-size, DOCX archive-size/compression-ratio, XML DTD/entity, PDF page, and extracted block/character limits, and emits per-block `block_sha256` hashes. PDF extraction requires optional `pypdf`. See [source handling](references/resources-and-visuals.md) and [extraction schema](references/extraction-schema.md).
 
-Example diagnostic commands (replace the paths and chapter ID with your course's values):
+Example helper commands (replace the paths and chapter ID with your course's values):
 
 ```text
+python <skill>/scripts/session_state.py show <learner>/state.json
+python <skill>/scripts/session_state.py show <learner>/state.json --include-keys
+python <skill>/scripts/session_state.py migrate <learner>/state.json
 python <skill>/scripts/session_state.py readiness <learner>/state.json --chapter ch2
 python <skill>/scripts/session_state.py repair <learner>/state.json --chapter ch2 --generate
+python <skill>/scripts/session_state.py due <learner>/state.json
+python <skill>/scripts/session_state.py schedule <learner>/state.json
+python <skill>/scripts/session_state.py update <learner>/state.json --from <learner>/candidate.json --auto-schedule
+python <skill>/scripts/session_state.py update <learner>/state.json --from <learner>/candidate.json --break-lock
+python <skill>/scripts/extract_resource.py <local-file> --source-id s1 --out <learner>/s1.json
 ```
 
-Readiness reports gaps including prerequisites demonstrated only with help. The learner can still continue. Repair output contains generic drafts for agent review; it does not save questions or grade answers. Extraction now includes a finer block view with heading paths while preserving existing `records` consumers.
+`show` redacts question `criteria`, `answer`, and `key` fields as `"[REDACTED]"` by default; pass `--include-keys` only when inspecting keys internally without exposing them to the learner. `readiness` reports gaps (including prerequisites demonstrated only with help) and `bloom_warnings` when higher-order outcomes depend on prerequisites below `apply`; the learner can still continue. `due` partitions every outcome with evidence into `due_outcomes` (framed as ready for a refresher), `scheduled_outcomes`, and `unscheduled_outcomes`; `schedule` and `update --auto-schedule` compute `next_review_date` using the `[1, 4, 14, 45]`-day ladder (`1` day on help or fail). `migrate` upgrades existing v1 state files with `course_id` and `min_helper_version`. `--break-lock` (with `unlock` or `update`) clears a stale `.lock` only after the age threshold and once the recorded local writer PID is no longer active. Repair output contains generic drafts for agent review; it does not save questions or grade answers. Extraction format 1.1 adds `extracted_blocks` (with heading paths and `block_sha256`) while preserving existing `records` consumers.
 
 If PDF extraction is needed and installation is permitted, install `pypdf` in the Python environment used to run the helper. Browsing, OCR, chart inspection, and HTML rendering depend on the host. The skill gives fallbacks rather than requiring them.
 
-Reusable output templates live in `assets/`; agent guidance lives in `references/`. A generic visualizer, flashcard exporter, and review scheduler are intentionally deferred until an actual lesson needs them. The agent can create a focused visualizer from the documented guidance without a universal template.
+Reusable output templates live in `assets/`; agent guidance lives in `references/`. A generic HTML visualizer and flashcard exporter are intentionally deferred until an actual lesson needs them. The agent can create a focused visualizer from the documented guidance without a universal template.
 
 ## Development checks
 
 From this package's parent directory:
 
 ```text
-python -m unittest discover -s help-me-learn/tests -v
+$env:PYTHONPATH = '.validation-deps'
+python -B -m unittest discover -s help-me-learn/tests -v
 ```
 
 PDF integration tests skip if `pypdf` is absent. [Validation notes](VALIDATION.md) distinguish automated checks from instructional walkthroughs and untested host integrations.
 
 ## Using the integrations and studying effectively
 
-The skill now includes [Excalidraw guidance](references/excalidraw.md), [Obsidian guidance](references/obsidian.md), and an [Obsidian course-home template](assets/obsidian-course.md). MCP servers must be connected in the agent you are using. This package update does not configure those connections.
+The skill includes [Excalidraw guidance](references/excalidraw.md), [Obsidian guidance](references/obsidian.md), and an [Obsidian course-home template](assets/obsidian-course.md). MCP servers must be connected in the agent you are using. Installing this skill does not configure those connections.
 
-Before the first persistent save, select [one authoritative progress record](references/obsidian.md#canonical-source-choose-one): JSON state with derived notes, or a notes-only `Start.md`. Use the same choice on resume. The [resilience guide](references/integration-resilience.md) defines bounded requests where the host supports timeouts, safe drawing retries, and no automatic Obsidian write retries.
+Before the first persistent save (at a natural pause, not Turn 1), select [one authoritative progress record](references/persistence.md): Mode A (`state.json` under `~/.help-me-learn/<course-slug>/` or a confirmed non-repo folder, with derived notes), Mode B (`Start.md` with an explicit resume block), or a stateless copyable [resume note](assets/resume.md). Use the same choice on resume, bound by `course_id`. The [resilience guide](references/integration-resilience.md) defines the outcome-based mutation protocol (`confirmed saved`, `confirmed failed`, `unknown`, or `not attempted`), a `2 creates + 1 existence check` drawing budget, remote MCP egress authorization, and no automatic Obsidian write retries.
 
 First, ask the agent to check the tools actually available. Excalidraw's [official MCP App](https://github.com/excalidraw/excalidraw-mcp) supports interactive diagrams in compatible hosts. Obsidian's [Local REST API with MCP](https://github.com/coddingtonbear/obsidian-local-rest-api) is a community option for vault access. Use each server's current instructions and your host's configuration format; do not copy another CLI's configuration blindly.
 
